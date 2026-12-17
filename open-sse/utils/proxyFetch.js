@@ -272,7 +272,7 @@ function normalizeProxyUrl(proxyUrl) {
   }
 }
 
-function resolveConnectionProxyUrl(targetUrl, proxyOptions) {
+export function resolveConnectionProxyUrl(targetUrl, proxyOptions) {
   const enabled = proxyOptions?.enabled === true || proxyOptions?.connectionProxyEnabled === true;
   if (!enabled) return null;
 
@@ -285,10 +285,9 @@ function resolveConnectionProxyUrl(targetUrl, proxyOptions) {
   return normalizeProxyUrl(proxyUrlRaw);
 }
 
-// ISP DPI (VN → api.anthropic.com) RSTs Node's default TLS ClientHello curve
-// list; a single curve rewrites the fingerprint enough to pass. Empirically:
-// default agent = ECONNRESET 100%, X25519 = through 100%.
-const TLS_ECDH_CURVE = process.env.NINEROUTER_TLS_ECDH_CURVE || "X25519";
+// Node 22 / OpenSSL 3.6 sends the PQ-hybrid X25519MLKEM768 group by default,
+// which some ISP DPI resets; classical groups pass, with NIST fallbacks for older servers.
+const TLS_ECDH_CURVE = process.env.NINEROUTER_TLS_ECDH_CURVE || "X25519:P-256:P-384";
 
 // Some servers don't accept an X25519-only ClientHello and reset the handshake
 // (AWS SSO OIDC `oidc.*.amazonaws.com`, used by Kiro login + token refresh).
@@ -381,7 +380,13 @@ async function getDispatcher(proxyUrl, insecure = false, forceFreshSocket = fals
       : getDirectDispatcher(insecure, defaultCurves);
   }
 
-  const key = `${normalized}::${insecure ? "insecure" : "secure"}${defaultCurves ? "::default-curves" : ""}`;
+  // Same keep-alive cap as the direct agent: an idle CONNECT tunnel that the proxy or its
+  // upstream dropped without a TCP RST must not be reused. forceFreshSocket gets its own
+  // no-keep-alive dispatcher so a retry never lands on the poisoned pooled tunnel.
+  const { keepAliveTimeout, keepAliveMaxTimeout } = forceFreshSocket
+    ? { keepAliveTimeout: FRESH_RETRY_KEEPALIVE_TIMEOUT_MS, keepAliveMaxTimeout: FRESH_RETRY_KEEPALIVE_TIMEOUT_MS }
+    : resolveKeepAliveTimeouts();
+  const key = `${normalized}::${insecure ? "insecure" : "secure"}::${keepAliveTimeout}::${keepAliveMaxTimeout}${defaultCurves ? "::default-curves" : ""}`;
   if (!proxyDispatchers.has(key)) {
     // Evict oldest entry if max size reached
     if (proxyDispatchers.size >= MEMORY_CONFIG.proxyDispatchersMaxSize) {
@@ -392,6 +397,8 @@ async function getDispatcher(proxyUrl, insecure = false, forceFreshSocket = fals
       uri: normalized,
       connect: EYEBALLS_CONNECT,
       requestTls: buildTlsOptions(insecure, defaultCurves),
+      keepAliveTimeout,
+      keepAliveMaxTimeout,
     });
     proxyDispatchers.set(key, dispatcher);
   }
@@ -409,7 +416,9 @@ async function fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket = f
   try {
     // Protocol adapters may need Node's HTTP/1 transport on the direct path.
     // Keep proxy/no-proxy resolution and strict-proxy enforcement here.
-    if (!proxyUrl && options.directFetch) return await options.directFetch(url, options);
+    if (!proxyUrl && options.directFetch) {
+      return await options.directFetch(url, forceFreshSocket ? { ...options, forceFreshSocket } : options);
+    }
     const dispatcher = await getDispatcher(proxyUrl, false, forceFreshSocket, defaultCurves);
     return await rawFetch(url, { ...options, dispatcher });
   } catch (err) {
@@ -440,11 +449,11 @@ async function fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket = f
       return res;
     }
 
-    // Stale keep-alive recovery: a pooled socket died before returning headers. Replay
-    // once on the fresh-socket dispatcher instead of waiting out the connect timeout.
+    // Stale keep-alive recovery: a pooled socket (direct, or a CONNECT tunnel through the
+    // proxy) died before returning headers. Replay once on the fresh-socket dispatcher
+    // instead of waiting out the connect timeout.
     if (
-      !proxyUrl
-      && !forceFreshSocket
+      !forceFreshSocket
       && !options.directFetch
       && !options.signal?.aborted
       && isBodyReplaySafe(options.body)
@@ -554,7 +563,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
   // keep the undici path below.
   if (proxyUrl && options?.directFetch?.proxyCapable === true) {
     try {
-      const res = await options.directFetch(url, { ...options, proxyUrl }, proxyUrl);
+      const res = await options.directFetch(url, { ...options, proxyUrl, ...(forceFreshSocket ? { forceFreshSocket } : {}) }, proxyUrl);
       // Reported only after the adapter that holds the tunnel returned.
       const via = res?.headers?.get?.("x-9r-proxy-via");
       dbg("PROXY", `PROXY ROUTING VERIFIED | ${safeTargetHost(targetUrl)} | transport=adapter | proxy=${via || safeProxyHost(proxyUrl)} | status=${res?.status}`);
