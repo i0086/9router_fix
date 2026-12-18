@@ -46,6 +46,10 @@ const nextConfig = {
   },
   env: {},
   experimental: {
+    // Shared hosts (e.g. serv00) hit EAGAIN when Next spawns one worker per CPU.
+    cpus: process.env.NINEROUTER_BUILD_CPUS
+      ? Number(process.env.NINEROUTER_BUILD_CPUS)
+      : undefined,
     // #1529/#1572: LLM clients can send long context or base64 image payloads through /v1 rewrites.
     proxyClientMaxBodySize,
     // Cache fetch responses across HMR refreshes for faster dev reloads.
