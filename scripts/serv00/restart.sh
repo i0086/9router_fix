@@ -8,7 +8,8 @@ PID_FILE="${NINEROUTER_PID_FILE:-$APP_ROOT/9router.pid}"
 LOG_DIR="${NINEROUTER_LOG_DIR:-$HOME/domains/ppc.serv00.net/logs}"
 LOG_FILE="${NINEROUTER_LOG_FILE:-$LOG_DIR/9router.log}"
 PORT="${PORT:-20128}"
-HOSTNAME="${HOSTNAME:-127.0.0.1}"
+# Login shells often export HOSTNAME=s11.serv00.com — override for nginx → localhost proxy.
+BIND_HOST="${NINEROUTER_BIND_HOST:-127.0.0.1}"
 NEXT_PUBLIC_BASE_URL="${NEXT_PUBLIC_BASE_URL:-https://api.ppc.serv00.net}"
 
 export PATH="${HOME}/.npm-global/bin:/usr/local/bin:${PATH:-/usr/bin:/bin}"
@@ -52,7 +53,7 @@ start_server() {
     . "$APP_ROOT/.env"
     set +a
   fi
-  export PORT HOSTNAME NEXT_PUBLIC_BASE_URL
+  export PORT HOSTNAME="$BIND_HOST" NEXT_PUBLIC_BASE_URL
   nohup node custom-server.js --port "$PORT" >>"$LOG_FILE" 2>&1 &
   new_pid=$!
   echo "$new_pid" >"$PID_FILE"
@@ -62,7 +63,7 @@ start_server() {
     tail -20 "$LOG_FILE" >&2 || true
     exit 1
   fi
-  echo "Started 9router PID $new_pid — $NEXT_PUBLIC_BASE_URL (bind $HOSTNAME:$PORT)"
+  echo "Started 9router PID $new_pid — $NEXT_PUBLIC_BASE_URL (bind $BIND_HOST:$PORT)"
   echo "Log: $LOG_FILE"
 }
 
