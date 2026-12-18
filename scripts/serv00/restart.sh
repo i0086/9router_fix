@@ -43,6 +43,16 @@ stop_existing() {
       kill -9 $pids 2>/dev/null || true
     fi
   fi
+
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    lsof -ti :"$PORT" >/dev/null 2>&1 || break
+    sleep 1
+  done
+  if lsof -ti :"$PORT" >/dev/null 2>&1; then
+    echo "Port $PORT still in use after stop" >&2
+    lsof -i :"$PORT" >&2 || true
+    exit 1
+  fi
 }
 
 start_server() {
