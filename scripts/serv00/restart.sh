@@ -21,6 +21,22 @@ fi
 
 mkdir -p "$LOG_DIR"
 
+# lsof often fails in non-interactive SSH on FreeBSD/serv00; sockstat is reliable.
+port_listener_pids() {
+  local port_suffix=":$PORT"
+  if command -v sockstat >/dev/null 2>&1; then
+    sockstat -l -4 2>/dev/null | awk -v p="$port_suffix" '$6 ~ p {print $3}' | sort -u | tr '\n' ' '
+    return
+  fi
+  lsof -ti :"$PORT" 2>/dev/null | tr '\n' ' ' | xargs echo 2>/dev/null || true
+}
+
+port_in_use() {
+  local p
+  p="$(port_listener_pids)"
+  [ -n "${p// /}" ]
+}
+
 stop_existing() {
   if [ -f "$PID_FILE" ]; then
     old_pid="$(cat "$PID_FILE" 2>/dev/null || true)"
@@ -37,13 +53,13 @@ stop_existing() {
     pkill -f "custom-server.js --port $PORT" 2>/dev/null || true
   fi
 
-  pids="$(lsof -ti :"$PORT" 2>/dev/null | tr '\n' ' ' | xargs echo 2>/dev/null || true)"
+  pids="$(port_listener_pids)"
   if [ -n "${pids// /}" ]; then
     echo "Stopping listener(s) on port $PORT: $pids"
     # shellcheck disable=SC2086
     kill $pids 2>/dev/null || true
     sleep 2
-    pids="$(lsof -ti :"$PORT" 2>/dev/null | tr '\n' ' ' | xargs echo 2>/dev/null || true)"
+    pids="$(port_listener_pids)"
     if [ -n "${pids// /}" ]; then
       # shellcheck disable=SC2086
       kill -9 $pids 2>/dev/null || true
@@ -51,12 +67,12 @@ stop_existing() {
   fi
 
   for _ in 1 2 3 4 5 6 7 8 9 10; do
-    lsof -ti :"$PORT" >/dev/null 2>&1 || break
+    port_in_use || break
     sleep 1
   done
-  if lsof -ti :"$PORT" >/dev/null 2>&1; then
+  if port_in_use; then
     echo "Port $PORT still in use after stop" >&2
-    lsof -i :"$PORT" >&2 || true
+    sockstat -l -4 2>/dev/null | grep ":$PORT" >&2 || true
     exit 1
   fi
 }
