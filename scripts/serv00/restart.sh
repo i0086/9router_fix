@@ -33,13 +33,19 @@ stop_existing() {
     rm -f "$PID_FILE"
   fi
 
-  pids="$(lsof -ti :"$PORT" 2>/dev/null || true)"
-  if [ -n "$pids" ]; then
+  if command -v pkill >/dev/null 2>&1; then
+    pkill -f "custom-server.js --port $PORT" 2>/dev/null || true
+  fi
+
+  pids="$(lsof -ti :"$PORT" 2>/dev/null | tr '\n' ' ' | xargs echo 2>/dev/null || true)"
+  if [ -n "${pids// /}" ]; then
     echo "Stopping listener(s) on port $PORT: $pids"
+    # shellcheck disable=SC2086
     kill $pids 2>/dev/null || true
     sleep 2
-    pids="$(lsof -ti :"$PORT" 2>/dev/null || true)"
-    if [ -n "$pids" ]; then
+    pids="$(lsof -ti :"$PORT" 2>/dev/null | tr '\n' ' ' | xargs echo 2>/dev/null || true)"
+    if [ -n "${pids// /}" ]; then
+      # shellcheck disable=SC2086
       kill -9 $pids 2>/dev/null || true
     fi
   fi
